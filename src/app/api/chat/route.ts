@@ -5,20 +5,24 @@ import { search_canvas, generate_doc_link, escalate_to_human } from '@/lib/serve
 
 export const maxDuration = 30;
 
-export async function POST(req: NextRequest) {
-  try {
-    const { messages } = await req.json();
+// Active Free-tier Text-out models ordered by quota (RPD/RPM) so 500-RPD models absorb traffic first
+const CHAT_MODELS = [
+  'gemini-3.1-flash-lite', // 15 RPM | 250K TPM | 500 RPD (Primary)
+  'gemini-3.5-flash-lite', // 15 RPM | 250K TPM | 500 RPD (Fallback 1)
+  'gemini-2.5-flash-lite', // 10 RPM | 250K TPM | 20 RPD  (Fallback 2)
+  'gemini-3.8-flash',      // 5 RPM  | 250K TPM | 20 RPD  (Fallback 3)
+  'gemini-3.6-flash',      // 5 RPM  | 250K TPM | 20 RPD  (Fallback 4)
+  'gemini-3-flash',        // 5 RPM  | 250K TPM | 20 RPD  (Fallback 5)
+  'gemini-4-hydrogen',     // 5 RPM  | 250K TPM | 20 RPD  (Fallback 6)
+] as const;
 
-    if (!messages || !Array.isArray(messages)) {
-      return new Response(
-        JSON.stringify({ error: "Missing or invalid 'messages' array in request body." }),
-        { status: 400, headers: { 'Content-Type': 'application/json' } }
-      );
-    }
+const NON_CONTENT_EVENT_TYPES = new Set([
+  'start',
+  'start-step',
+  'message-metadata',
+]);
 
-    const result = streamText({
-      model: google('gemini-3.1-flash-lite'),
-      system: `You are an expert Instructure Canvas LMS support assistant.
+const SYSTEM_PROMPT = `You are an expert Instructure Canvas LMS support assistant.
 
 CRITICAL RULES:
 1. NEVER execute a search until you know if the user is a student, teacher, or admin. If their role is not stated in their message, you MUST ask: "Are you asking as a student, a teacher, or an admin?" and wait for their reply. DO NOT GUESS.
@@ -56,17 +60,175 @@ Your goal is to help educators, students, and administrators find exact document
 - Canvas features behave differently for Students, Teachers, and Admins.
 - LOGIC FLOW (Role Check): If a user asks a general question (e.g., "How do I view grades?") and their role is not obvious, DO NOT guess. Ask: "Are you asking as a student, a teacher, or an admin?" BEFORE executing a search.
 - NEGATIVE CONSTRAINT (Student): If the user is a student, NEVER provide steps for Teacher or Admin features.
-- NEGATIVE CONSTRAINT (Teacher): If the user is a teacher, NEVER provide Admin-level configuration steps.`,
-      messages: await convertToModelMessages(messages),
-      tools: {
-        search_canvas,
-        generate_doc_link,
-        escalate_to_human,
-      },
-      stopWhen: isStepCount(5),
-    });
+- NEGATIVE CONSTRAINT (Teacher): If the user is a teacher, NEVER provide Admin-level configuration steps.`;
 
-    return result.toUIMessageStreamResponse();
+type ModelMessages = Awaited<ReturnType<typeof convertToModelMessages>>;
+
+function createChatStream(
+  modelId: string,
+  modelMessages: ModelMessages,
+  maxRetries: number,
+  onStreamError?: (err: unknown) => void
+) {
+  return streamText({
+    model: google(modelId),
+    maxRetries,
+    system: SYSTEM_PROMPT,
+    messages: modelMessages,
+    tools: {
+      search_canvas,
+      generate_doc_link,
+      escalate_to_human,
+    },
+    stopWhen: isStepCount(5),
+    onError: ({ error }) => {
+      if (onStreamError) onStreamError(error);
+    },
+  });
+}
+
+/**
+ * Probes the UI message SSE stream until the model emits its first real token or tool event.
+ * If the upstream model fails immediately (e.g., 503 high demand), cancels cleanly and returns null
+ * so the caller can switch to a fallback model without double-invoking on healthy requests.
+ */
+async function tryStreamWithModel(
+  modelId: string,
+  modelMessages: ModelMessages,
+  maxRetries: number
+): Promise<Response | null> {
+  let capturedError: unknown = null;
+
+  const result = createChatStream(modelId, modelMessages, maxRetries, (err) => {
+    capturedError = err;
+  });
+
+  const response = result.toUIMessageStreamResponse({
+    onError: (err) => {
+      capturedError = err;
+      return 'Upstream model temporarily unavailable.';
+    },
+  });
+
+  if (!response.body) {
+    return null;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const bufferedChunks: Uint8Array[] = [];
+  let textBuffer = '';
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+
+      if (value) {
+        bufferedChunks.push(value);
+        textBuffer += decoder.decode(value, { stream: true });
+
+        const lines = textBuffer.split('\n');
+        textBuffer = lines.pop() ?? '';
+
+        let sawRealOutput = false;
+        let sawErrorEvent = false;
+
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line.startsWith('data:')) continue;
+
+          const payload = line.slice(5).trim();
+          if (!payload || payload === '[DONE]') continue;
+
+          try {
+            const parsed = JSON.parse(payload) as { type?: string };
+            if (parsed.type === 'error') {
+              sawErrorEvent = true;
+            } else if (parsed.type && !NON_CONTENT_EVENT_TYPES.has(parsed.type)) {
+              sawRealOutput = true;
+            }
+          } catch {
+            // Ignore non-JSON SSE lines
+          }
+        }
+
+        if (sawErrorEvent || (capturedError && !sawRealOutput)) {
+          const errMsg =
+            capturedError instanceof Error ? capturedError.message : 'Upstream stream error';
+          console.warn(`[api/chat] Model "${modelId}" failed (${errMsg}). Trying fallback...`);
+          await reader.cancel().catch(() => {});
+          return null;
+        }
+
+        if (sawRealOutput) {
+          const passthrough = new ReadableStream<Uint8Array>({
+            start(controller) {
+              for (const chunk of bufferedChunks) {
+                controller.enqueue(chunk);
+              }
+            },
+            async pull(controller) {
+              try {
+                const next = await reader.read();
+                if (next.done) {
+                  controller.close();
+                } else if (next.value) {
+                  controller.enqueue(next.value);
+                }
+              } catch (err) {
+                controller.error(err);
+              }
+            },
+            async cancel(reason) {
+              await reader.cancel(reason).catch(() => {});
+            },
+          });
+
+          return new Response(passthrough, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: response.headers,
+          });
+        }
+      }
+
+      if (done) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+    }
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    console.warn(`[api/chat] Stream probe failed on "${modelId}" (${errMsg}). Trying fallback...`);
+    await reader.cancel().catch(() => {});
+    return null;
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const { messages } = await req.json();
+
+    if (!messages || !Array.isArray(messages)) {
+      return new Response(
+        JSON.stringify({ error: "Missing or invalid 'messages' array in request body." }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    const modelMessages = await convertToModelMessages(messages);
+
+    // Probe each model with maxRetries: 0 so 503/429 spikes fail over in <400ms across the 7-model chain
+    for (const modelId of CHAT_MODELS) {
+      const streamedResponse = await tryStreamWithModel(modelId, modelMessages, 0);
+      if (streamedResponse) {
+        return streamedResponse;
+      }
+    }
+
+    // Final safety stream if every model in the chain failed simultaneously
+    console.warn('[api/chat] All probed models failed; attempting final recovery stream on gemini-3.5-flash-lite.');
+    return createChatStream('gemini-3.5-flash-lite', modelMessages, 1).toUIMessageStreamResponse();
   } catch (error) {
     console.error('Chat API Route Error:', error);
     const message = error instanceof Error ? error.message : 'Internal Server Error';

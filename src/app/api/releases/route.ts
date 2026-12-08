@@ -1,10 +1,24 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { google } from '@ai-sdk/google';
 import { generateText } from 'ai';
 
 const CATEGORY_URL =
   'https://community.instructure.com/en/instructure/categories/canvas-release-notes';
 const ORIGIN = 'https://community.instructure.com';
+
+// Active Free-tier Text-out models ordered by quota (RPD/RPM) so 500-RPD models absorb traffic first
+const SUMMARY_MODELS = [
+  'gemini-3.1-flash-lite', // 15 RPM | 250K TPM | 500 RPD (Primary)
+  'gemini-3.5-flash-lite', // 15 RPM | 250K TPM | 500 RPD (Fallback 1)
+  'gemini-2.5-flash-lite', // 10 RPM | 250K TPM | 20 RPD  (Fallback 2)
+  'gemini-3.8-flash',      // 5 RPM  | 250K TPM | 20 RPD  (Fallback 3)
+  'gemini-3.6-flash',      // 5 RPM  | 250K TPM | 20 RPD  (Fallback 4)
+  'gemini-3-flash',        // 5 RPM  | 250K TPM | 20 RPD  (Fallback 5)
+  'gemini-4-hydrogen',     // 5 RPM  | 250K TPM | 20 RPD  (Fallback 6)
+] as const;
+
+const AI_PAYLOAD_TTL_MS = 60 * 60 * 1000; // 1 hour cache when AI summaries succeed
+const FALLBACK_PAYLOAD_TTL_MS = 5 * 60 * 1000; // 5 minute cache when using sentence fallback
 
 export type Role = 'Instructor' | 'Admin' | 'Student';
 
@@ -51,8 +65,10 @@ interface ParsedFeature {
   meta: FeatureTableMeta;
 }
 
-// Cache AI-rewritten summaries per release URL so Gemini runs once per release
+// Server-side in-memory caches (avoids Next.js 2MB fetch data-cache limit on large Instructure HTML pages)
 const aiSummaryCache = new Map<string, Record<string, string>>();
+let cachedReleasesEntry: { payload: ReleasesPayload; expiresAt: number } | null = null;
+let inflightReleasesPromise: Promise<ReleasesPayload> | null = null;
 
 const FALLBACK_RELEASES: ReleasesPayload['latestReleases'] = [
   {
@@ -189,7 +205,6 @@ function extractFullSummaryFromChunk(rawChunk: string): string {
         )
     );
 
-  // Return the complete Summary paragraph so Gemini has full context (no mid-sentence truncation)
   return paragraphs[0] ?? '';
 }
 
@@ -274,17 +289,13 @@ async function summarizeFeaturesWithAI(
     return { summaries: cached, usedAI: true };
   }
 
-  try {
-    const input = features.map((f) => ({
-      title: f.displayTitle,
-      audience: f.audienceTags || 'All Users',
-      rawSummary: f.summary,
-    }));
+  const input = features.map((f) => ({
+    title: f.displayTitle,
+    audience: f.audienceTags || 'All Users',
+    rawSummary: f.summary,
+  }));
 
-    const { text } = await generateText({
-      model: google('gemini-3.1-flash-lite'),
-      temperature: 0.2,
-      prompt: `You are a Canvas LMS Content Analyst writing short, scannable Pendo in-app release banners.
+  const prompt = `You are a Canvas LMS Content Analyst writing short, scannable Pendo in-app release banners.
 Rewrite each item's rawSummary into ONE complete, plain-English summary (maximum 25 words, 1 to 2 short sentences).
 Include the practical takeaway (for example, whether migration or action is needed, or what users can now do).
 Never cut off mid-sentence and never end with "...".
@@ -292,32 +303,48 @@ Never cut off mid-sentence and never end with "...".
 Return ONLY a valid JSON object mapping each exact "title" string to its rewritten summary string.
 
 Items:
-${JSON.stringify(input, null, 2)}`,
-    });
+${JSON.stringify(input, null, 2)}`;
 
-    const jsonMatch = text.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) throw new Error('No JSON object returned by summarizer');
+  for (const modelId of SUMMARY_MODELS) {
+    try {
+      const { text } = await generateText({
+        model: google(modelId),
+        maxRetries: 0, // Fail fast across the 7-model chain instead of backing off on an overloaded model
+        temperature: 0.2,
+        prompt,
+      });
 
-    const parsed = JSON.parse(jsonMatch[0]) as Record<string, string>;
-    const sanitized: Record<string, string> = {};
-
-    for (const feat of features) {
-      const candidate = parsed[feat.displayTitle];
-      if (typeof candidate === 'string' && candidate.trim().length > 10) {
-        sanitized[feat.displayTitle] = candidate.trim().replace(/\.\.\.+$/, '.');
+      const jsonMatch = text.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) {
+        throw new Error('No JSON object returned by summarizer');
       }
-    }
 
-    if (Object.keys(sanitized).length === 0) {
-      throw new Error('Summarizer returned empty mapping');
-    }
+      const parsed = JSON.parse(jsonMatch[0]) as Record<string, string>;
+      const sanitized: Record<string, string> = {};
 
-    aiSummaryCache.set(releaseUrl, sanitized);
-    return { summaries: sanitized, usedAI: true };
-  } catch (err) {
-    console.warn('[api/releases] AI summary fallback triggered:', err);
-    return { summaries: {}, usedAI: false };
+      for (const feat of features) {
+        const candidate = parsed[feat.displayTitle];
+        if (typeof candidate === 'string' && candidate.trim().length > 10) {
+          sanitized[feat.displayTitle] = candidate.trim().replace(/\.\.\.+$/, '.');
+        }
+      }
+
+      if (Object.keys(sanitized).length === 0) {
+        throw new Error('Summarizer returned empty mapping');
+      }
+
+      aiSummaryCache.set(releaseUrl, sanitized);
+      return { summaries: sanitized, usedAI: true };
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.warn(
+        `[api/releases] Model "${modelId}" failed (${errMsg}). Trying next fallback...`
+      );
+    }
   }
+
+  console.warn('[api/releases] All AI models unavailable; using clean sentence fallback.');
+  return { summaries: {}, usedAI: false };
 }
 
 function evaluateStudentRelevance(feature: ParsedFeature): {
@@ -681,16 +708,18 @@ function buildLivePayload(
   return { byRole, studentFilterAudit };
 }
 
-export async function GET() {
+async function resolveReleasesPayload(): Promise<ReleasesPayload> {
   const fetchedAt = new Date().toISOString();
 
   try {
+    // cache: 'no-store' prevents Next.js 2MB Data Cache errors on Instructure's ~2.6MB HTML page
     const res = await fetch(CATEGORY_URL, {
       headers: {
         'User-Agent': 'RoboPanda-ReleaseNotifier/1.0 (+https://localhost:3000)',
         Accept: 'text/html,application/xhtml+xml',
       },
-      next: { revalidate: 3600 },
+      cache: 'no-store',
+      signal: AbortSignal.timeout(15000),
     });
 
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -710,7 +739,8 @@ export async function GET() {
     try {
       const detailRes = await fetch(latestMainRelease.url, {
         headers: { 'User-Agent': 'RoboPanda-ReleaseNotifier/1.0' },
-        next: { revalidate: 3600 },
+        cache: 'no-store',
+        signal: AbortSignal.timeout(15000),
       });
       if (detailRes.ok) {
         features = extractFeatureSections(await detailRes.text());
@@ -742,7 +772,13 @@ export async function GET() {
       studentFilterAudit,
     };
 
-    return NextResponse.json(payload);
+    cachedReleasesEntry = {
+      payload,
+      expiresAt:
+        Date.now() + (summaryEngine === 'ai' ? AI_PAYLOAD_TTL_MS : FALLBACK_PAYLOAD_TTL_MS),
+    };
+
+    return payload;
   } catch {
     const fallbackMain = FALLBACK_RELEASES[0];
     const { byRole, studentFilterAudit } = buildFallbackPayload(fallbackMain);
@@ -756,6 +792,29 @@ export async function GET() {
       studentFilterAudit,
     };
 
-    return NextResponse.json(payload);
+    cachedReleasesEntry = {
+      payload,
+      expiresAt: Date.now() + FALLBACK_PAYLOAD_TTL_MS,
+    };
+
+    return payload;
   }
+}
+
+export async function GET(req: NextRequest) {
+  const forceRefresh = req.nextUrl.searchParams.get('refresh') === '1';
+
+  if (!forceRefresh && cachedReleasesEntry && Date.now() < cachedReleasesEntry.expiresAt) {
+    return NextResponse.json(cachedReleasesEntry.payload);
+  }
+
+  // Deduplicate concurrent requests (e.g., React Strict Mode double-mount)
+  if (!inflightReleasesPromise) {
+    inflightReleasesPromise = resolveReleasesPayload().finally(() => {
+      inflightReleasesPromise = null;
+    });
+  }
+
+  const payload = await inflightReleasesPromise;
+  return NextResponse.json(payload);
 }
