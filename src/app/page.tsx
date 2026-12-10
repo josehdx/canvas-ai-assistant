@@ -12,21 +12,51 @@ function cleanAssistantText(raw: string): string {
 
 function normalizeDocUrl(url: string): string {
   // Prevent accidental double locale segments like /en/en/kb/...
-  return url.replace(/\/([a-z]{2})\/\1\//i, "/\$1/");
+  return url.replace(/\/([a-z]{2})\/\1\//i, "/$1/");
 }
 
 /**
  * Prevents duplicate assistant text bubbles when a multi-step tool call
  * emits a text part both before and after generate_doc_link.
  */
-function getPrimaryAssistantTextIndex(parts: any[] | undefined): number {
+interface ChatPartOutput {
+  success?: boolean;
+  url?: string;
+  title?: string;
+  qrDataUrl?: string;
+}
+
+interface ChatMessagePartLike {
+  type?: string;
+  text?: string;
+  state?: string;
+  output?: unknown;
+  toolInvocation?: {
+    toolName?: string;
+    state?: string;
+    result?: unknown;
+  };
+}
+
+function asPartLike(raw: unknown): ChatMessagePartLike {
+  return raw && typeof raw === "object" ? (raw as ChatMessagePartLike) : {};
+}
+
+function asDocLinkOutput(raw: unknown): ChatPartOutput | undefined {
+  return raw && typeof raw === "object" ? (raw as ChatPartOutput) : undefined;
+}
+
+function getPrimaryAssistantTextIndex(parts: readonly unknown[] | undefined): number {
   if (!parts || parts.length === 0) return -1;
 
   const textEntries = parts
-    .map((part, idx) => ({
-      idx,
-      text: part?.type === "text" ? cleanAssistantText(part.text ?? "") : "",
-    }))
+    .map((rawPart, idx) => {
+      const part = asPartLike(rawPart);
+      return {
+        idx,
+        text: part.type === "text" ? cleanAssistantText(part.text ?? "") : "",
+      };
+    })
     .filter((entry) => entry.text.length > 0);
 
   if (textEntries.length === 0) return -1;
@@ -146,7 +176,8 @@ export default function Home() {
                     m.role === "user" ? "items-end" : "items-start"
                   }`}
                 >
-                  {m.parts?.map((part: any, index: number) => {
+                  {m.parts?.map((rawPart, index) => {
+                    const part = asPartLike(rawPart);
                     if (part.type === "text") {
                       if (m.role === "assistant" && index !== primaryAssistantTextIdx) {
                         return null;
@@ -206,13 +237,14 @@ export default function Home() {
 
                     if (isDocLinkTool) {
                       const state = part.state ?? part.toolInvocation?.state;
-                      const output = part.output ?? part.toolInvocation?.result;
+                      const output = asDocLinkOutput(part.output ?? part.toolInvocation?.result);
                       const isPending =
                         state === "input-streaming" ||
                         state === "input-available" ||
                         state === "call";
 
                       const safeUrl = output?.url ? normalizeDocUrl(output.url) : "";
+                      const qrDataUrl = typeof output?.qrDataUrl === "string" ? output.qrDataUrl : "";
 
                       return (
                         <div key={index} className="mb-2 w-full">
@@ -223,7 +255,7 @@ export default function Home() {
                             </div>
                           ) : (
                             <div className="flex flex-col items-center gap-3 bg-white dark:bg-gray-800 p-4 rounded-2xl border border-gray-100 dark:border-gray-700 shadow-sm max-w-sm">
-                              {output?.success ? (
+                              {output?.success && qrDataUrl ? (
                                 <>
                                   <a
                                     href={safeUrl}
@@ -236,7 +268,7 @@ export default function Home() {
                                   </a>
 
                                   <img
-                                    src={output.qrDataUrl}
+                                    src={qrDataUrl}
                                     alt="Canvas Documentation QR Code"
                                     className="w-44 h-44 rounded-lg bg-white p-2 shadow-inner border border-gray-200"
                                   />
@@ -244,7 +276,7 @@ export default function Home() {
                                   <button
                                     onClick={() =>
                                       handleDownload(
-                                        output.qrDataUrl,
+                                        qrDataUrl,
                                         `${(output.title || "canvas-guide").replace(/\s+/g, "_")}.png`
                                       )
                                     }

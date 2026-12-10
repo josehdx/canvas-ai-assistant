@@ -1,7 +1,13 @@
 import { google } from '@ai-sdk/google';
 import { streamText, isStepCount, convertToModelMessages } from 'ai';
 import { NextRequest } from 'next/server';
-import { search_canvas, generate_doc_link, escalate_to_human } from '@/lib/server/ai-tools';
+import { createCanvasTools, type ToolExecutionTrace } from '@/lib/server/ai-tools';
+import {
+  appendServiceJsonl,
+  writeChatTranscript,
+  type FailoverAttemptLog,
+  type RecordedChatToolCall,
+} from '@/lib/server/logger';
 
 export const maxDuration = 30;
 
@@ -64,10 +70,60 @@ Your goal is to help educators, students, and administrators find exact document
 
 type ModelMessages = Awaited<ReturnType<typeof convertToModelMessages>>;
 
+interface IncomingUiMessagePart {
+  type?: string;
+  text?: string;
+}
+
+interface IncomingUiMessage {
+  role?: string;
+  content?: string;
+  parts?: IncomingUiMessagePart[];
+}
+
+function extractLatestUserPrompt(messages: IncomingUiMessage[]): string {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m?.role !== 'user') continue;
+    if (typeof m.content === 'string' && m.content.trim()) {
+      return m.content.trim();
+    }
+    if (Array.isArray(m.parts)) {
+      const joined = m.parts
+        .filter((p) => p?.type === 'text' && typeof p.text === 'string')
+        .map((p) => p.text)
+        .join(' ')
+        .trim();
+      if (joined) return joined;
+    }
+  }
+  return '';
+}
+
+function extractTextDeltasFromSseChunk(rawChunkText: string): string {
+  let acc = '';
+  for (const rawLine of rawChunkText.split('\n')) {
+    const line = rawLine.trim();
+    if (!line.startsWith('data:')) continue;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === '[DONE]') continue;
+    try {
+      const parsed = JSON.parse(payload) as { type?: string; delta?: string; textDelta?: string };
+      if (parsed.type === 'text-delta') {
+        acc += parsed.delta ?? parsed.textDelta ?? '';
+      }
+    } catch {
+      // ignore non-JSON SSE lines
+    }
+  }
+  return acc;
+}
+
 function createChatStream(
   modelId: string,
   modelMessages: ModelMessages,
   maxRetries: number,
+  tools: ReturnType<typeof createCanvasTools>,
   onStreamError?: (err: unknown) => void
 ) {
   return streamText({
@@ -75,11 +131,7 @@ function createChatStream(
     maxRetries,
     system: SYSTEM_PROMPT,
     messages: modelMessages,
-    tools: {
-      search_canvas,
-      generate_doc_link,
-      escalate_to_human,
-    },
+    tools,
     stopWhen: isStepCount(5),
     onError: ({ error }) => {
       if (onStreamError) onStreamError(error);
@@ -87,19 +139,18 @@ function createChatStream(
   });
 }
 
-/**
- * Probes the UI message SSE stream until the model emits its first real token or tool event.
- * If the upstream model fails immediately (e.g., 503 high demand), cancels cleanly and returns null
- * so the caller can switch to a fallback model without double-invoking on healthy requests.
- */
 async function tryStreamWithModel(
   modelId: string,
   modelMessages: ModelMessages,
-  maxRetries: number
+  maxRetries: number,
+  tools: ReturnType<typeof createCanvasTools>,
+  failoverChain: FailoverAttemptLog[],
+  onCompleteStream: (assistantText: string, streamError?: string) => void
 ): Promise<Response | null> {
+  const probeStart = Date.now();
   let capturedError: unknown = null;
 
-  const result = createChatStream(modelId, modelMessages, maxRetries, (err) => {
+  const result = createChatStream(modelId, modelMessages, maxRetries, tools, (err) => {
     capturedError = err;
   });
 
@@ -111,6 +162,12 @@ async function tryStreamWithModel(
   });
 
   if (!response.body) {
+    failoverChain.push({
+      modelId,
+      outcome: 'failed',
+      durationMs: Date.now() - probeStart,
+      error: 'Empty response body',
+    });
     return null;
   }
 
@@ -118,6 +175,7 @@ async function tryStreamWithModel(
   const decoder = new TextDecoder();
   const bufferedChunks: Uint8Array[] = [];
   let textBuffer = '';
+  let assistantTextAcc = '';
 
   try {
     while (true) {
@@ -125,7 +183,9 @@ async function tryStreamWithModel(
 
       if (value) {
         bufferedChunks.push(value);
-        textBuffer += decoder.decode(value, { stream: true });
+        const decodedPiece = decoder.decode(value, { stream: true });
+        assistantTextAcc += extractTextDeltasFromSseChunk(decodedPiece);
+        textBuffer += decodedPiece;
 
         const lines = textBuffer.split('\n');
         textBuffer = lines.pop() ?? '';
@@ -156,11 +216,30 @@ async function tryStreamWithModel(
           const errMsg =
             capturedError instanceof Error ? capturedError.message : 'Upstream stream error';
           console.warn(`[api/chat] Model "${modelId}" failed (${errMsg}). Trying fallback...`);
+          failoverChain.push({
+            modelId,
+            outcome: 'failed',
+            durationMs: Date.now() - probeStart,
+            error: errMsg,
+          });
           await reader.cancel().catch(() => {});
           return null;
         }
 
         if (sawRealOutput) {
+          failoverChain.push({
+            modelId,
+            outcome: 'selected',
+            durationMs: Date.now() - probeStart,
+          });
+          const streamDecoder = new TextDecoder();
+          let finalized = false;
+          const finalizeOnce = (errStr?: string) => {
+            if (finalized) return;
+            finalized = true;
+            onCompleteStream(assistantTextAcc.trim(), errStr);
+          };
+
           const passthrough = new ReadableStream<Uint8Array>({
             start(controller) {
               for (const chunk of bufferedChunks) {
@@ -171,15 +250,21 @@ async function tryStreamWithModel(
               try {
                 const next = await reader.read();
                 if (next.done) {
+                  finalizeOnce();
                   controller.close();
                 } else if (next.value) {
+                  assistantTextAcc += extractTextDeltasFromSseChunk(
+                    streamDecoder.decode(next.value, { stream: true })
+                  );
                   controller.enqueue(next.value);
                 }
               } catch (err) {
+                finalizeOnce(err instanceof Error ? err.message : String(err));
                 controller.error(err);
               }
             },
             async cancel(reason) {
+              finalizeOnce('Client cancelled stream');
               await reader.cancel(reason).catch(() => {});
             },
           });
@@ -193,6 +278,12 @@ async function tryStreamWithModel(
       }
 
       if (done) {
+        failoverChain.push({
+          modelId,
+          outcome: 'failed',
+          durationMs: Date.now() - probeStart,
+          error: 'Stream closed before emitting content',
+        });
         await reader.cancel().catch(() => {});
         return null;
       }
@@ -200,12 +291,31 @@ async function tryStreamWithModel(
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
     console.warn(`[api/chat] Stream probe failed on "${modelId}" (${errMsg}). Trying fallback...`);
+    failoverChain.push({
+      modelId,
+      outcome: 'failed',
+      durationMs: Date.now() - probeStart,
+      error: errMsg,
+    });
     await reader.cancel().catch(() => {});
     return null;
   }
 }
 
 export async function POST(req: NextRequest) {
+  const reqStartMs = Date.now();
+  const recordedTools: RecordedChatToolCall[] = [];
+  const failoverChain: FailoverAttemptLog[] = [];
+  let userPrompt = '';
+  let messageCount = 0;
+
+  const tools = createCanvasTools((trace: ToolExecutionTrace) => {
+    recordedTools.push({
+      seq: recordedTools.length + 1,
+      ...trace,
+    });
+  });
+
   try {
     const { messages } = await req.json();
 
@@ -216,22 +326,84 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    messageCount = messages.length;
+    userPrompt = extractLatestUserPrompt(messages as IncomingUiMessage[]);
     const modelMessages = await convertToModelMessages(messages);
 
-    // Probe each model with maxRetries: 0 so 503/429 spikes fail over in <400ms across the 7-model chain
     for (const modelId of CHAT_MODELS) {
-      const streamedResponse = await tryStreamWithModel(modelId, modelMessages, 0);
+      const streamedResponse = await tryStreamWithModel(
+        modelId,
+        modelMessages,
+        0,
+        tools,
+        failoverChain,
+        (assistantText, streamErr) => {
+          writeChatTranscript({
+            provider: 'google-gemini-cloud',
+            selectedModel: modelId,
+            failoverChain,
+            userPrompt,
+            messageCount,
+            toolCalls: recordedTools,
+            assistantPreview: assistantText.slice(0, 1200),
+            ...(streamErr ? { error: streamErr } : {}),
+            totalDurationMs: Date.now() - reqStartMs,
+          });
+          appendServiceJsonl('nodejs', 'api_events', {
+            route: '/api/chat',
+            method: 'POST',
+            status: streamErr ? 500 : 200,
+            selectedModel: modelId,
+            failoverHops: failoverChain.length - 1,
+            toolCallsCount: recordedTools.length,
+            durationMs: Date.now() - reqStartMs,
+          });
+        }
+      );
       if (streamedResponse) {
         return streamedResponse;
       }
     }
 
-    // Final safety stream if every model in the chain failed simultaneously
-    console.warn('[api/chat] All probed models failed; attempting final recovery stream on gemini-3.5-flash-lite.');
-    return createChatStream('gemini-3.5-flash-lite', modelMessages, 1).toUIMessageStreamResponse();
+    console.warn(
+      '[api/chat] All probed models failed; attempting final recovery stream on gemini-3.5-flash-lite.'
+    );
+    failoverChain.push({
+      modelId: 'gemini-3.5-flash-lite',
+      outcome: 'recovery_fallback',
+      durationMs: Date.now() - reqStartMs,
+    });
+    writeChatTranscript({
+      provider: 'google-gemini-cloud',
+      selectedModel: 'gemini-3.5-flash-lite',
+      failoverChain,
+      userPrompt,
+      messageCount,
+      toolCalls: recordedTools,
+      error: 'All primary models failed probe; dispatched recovery stream',
+      totalDurationMs: Date.now() - reqStartMs,
+    });
+    return createChatStream('gemini-3.5-flash-lite', modelMessages, 1, tools).toUIMessageStreamResponse();
   } catch (error) {
     console.error('Chat API Route Error:', error);
     const message = error instanceof Error ? error.message : 'Internal Server Error';
+    writeChatTranscript({
+      provider: 'google-gemini-cloud',
+      selectedModel: 'none',
+      failoverChain,
+      userPrompt,
+      messageCount,
+      toolCalls: recordedTools,
+      error: message,
+      totalDurationMs: Date.now() - reqStartMs,
+    });
+    appendServiceJsonl('nodejs', 'api_events', {
+      route: '/api/chat',
+      method: 'POST',
+      status: 500,
+      error: message,
+      durationMs: Date.now() - reqStartMs,
+    });
     return new Response(
       JSON.stringify({ error: `Failed to process chat request: ${message}` }),
       { status: 500, headers: { 'Content-Type': 'application/json' } }

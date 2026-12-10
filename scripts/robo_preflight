@@ -1,0 +1,496 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ==============================================================================
+# Robo_Panda (Canvas AI Assistant) — Dual-Service Launcher & Log Manager
+# Target location: ~/Documents/robo_preflight
+#
+# Cloud-AI project (0 local LLM / 0 GPU VRAM changes). Automates:
+#   1. Next.js dev/prod server (`npm run dev` on :3000) ->
+#        logs/nodejs/runs/next_server_<ts>.log & logs/nodejs/next_server_latest.log
+#   2. Prisma Studio GUI (`npx prisma studio` on :5555) ->
+#        logs/prisma/runs/prisma_studio_<ts>.log & logs/prisma/prisma_studio_latest.log
+# ==============================================================================
+
+ROBO_ROOT="${ROBO_PANDA_ROOT:-$HOME/Documents/Git/canvas-ai-assistant}"
+NEXT_PORT="${ROBO_PORT:-3000}"
+STUDIO_PORT="${PRISMA_STUDIO_PORT:-5555}"
+STATE_FILE="${ROBO_PREFLIGHT_STATE:-$HOME/.robo_preflight_state.env}"
+
+START_NEXT=1
+START_STUDIO=1
+BACKGROUND=0
+PROD_MODE=0
+OPEN_BROWSER=1
+SUBCMD_ARGS=()
+
+usage() {
+  cat <<EOF
+Usage: $0 [start|web-only|studio-only|stop|status|logs|doctor|check|replay|db-push|seed|package-ai] [options]
+
+Commands:
+  start          DEFAULT: Start BOTH 'npm run dev' (:${NEXT_PORT}) and 'npx prisma studio' (:${STUDIO_PORT}),
+                 save logs into logs/nodejs/ and logs/prisma/, open browser tabs, and clean up on Ctrl+C.
+  web-only       Start Next.js ONLY (:${NEXT_PORT} -> logs/nodejs/next_server_latest.log).
+  studio-only    Start Prisma Studio ONLY (:${STUDIO_PORT} -> logs/prisma/prisma_studio_latest.log).
+  stop           Stop background/tracked Next.js and Prisma Studio services cleanly.
+  status         Show live Next.js (:${NEXT_PORT}) & Prisma Studio (:${STUDIO_PORT}) health, PIDs, and all 4 log folders.
+  logs [target]  Tail live logs: 'node' (default), 'prisma', 'queries', 'chat', 'pendo', or 'all'.
+  doctor         Run 'npm run doctor' (prerequisites, Prisma v7 config, .env keys, log dirs, ports).
+  check          Run 'npm run check' (tsc --noEmit + offline E2E verify + chat log replay).
+  replay         Run 'npm run replay' on logs/chat/chat_latest.json (or -- --self-test).
+  db-push        Run 'npx prisma db push' and archive CLI output in logs/prisma/runs/.
+  seed           Run 'npm run db:seed' (90 Canvas visitors + V1/V2 guide data) and log to logs/prisma/runs/.
+  package-ai     Create ~/Desktop/canvas_ai_assistant_v<ver>_ai_handoff_<ts>.zip (clean, secret-free).
+
+Options (for start / web-only / studio-only):
+  --bg                  Run services in background (shut down anytime with '$0 stop')
+  --prod                Run 'npm run start' (production build) instead of 'npm run dev'
+  --no-studio           Skip launching Prisma Studio
+  --no-open             Do not automatically open browser tabs
+  --port <port>         Next.js HTTP port (default: ${NEXT_PORT})
+  --studio-port <port>  Prisma Studio HTTP port (default: ${STUDIO_PORT})
+  -h, --help            Show this help message
+EOF
+}
+
+ACTION="start"
+if (( $# > 0 )); then
+  case "$1" in
+    start|up|dev|run)          ACTION="start"; shift ;;
+    web-only|next-only|app)    ACTION="start"; START_STUDIO=0; shift ;;
+    studio-only|prisma|studio) ACTION="start"; START_NEXT=0; shift ;;
+    stop|down|off)             ACTION="stop"; shift ;;
+    status|info)               ACTION="status"; shift ;;
+    logs|tail)                 ACTION="logs"; shift ;;
+    doctor|prereqs)            ACTION="doctor"; shift ;;
+    check|test|verify)         ACTION="check"; shift ;;
+    replay)                    ACTION="replay"; shift ;;
+    db-push|push)              ACTION="db-push"; shift ;;
+    seed|db-seed)              ACTION="seed"; shift ;;
+    package-ai|handoff|zip)    ACTION="package-ai"; shift ;;
+    -h|--help)                 usage; exit 0 ;;
+  esac
+fi
+
+if [[ "$ACTION" == "logs" || "$ACTION" == "doctor" || "$ACTION" == "check" || "$ACTION" == "replay" || "$ACTION" == "package-ai" ]]; then
+  SUBCMD_ARGS=("$@")
+  set --
+fi
+
+while (( $# > 0 )); do
+  case "$1" in
+    --bg)          BACKGROUND=1; shift ;;
+    --prod)        PROD_MODE=1; shift ;;
+    --no-studio)   START_STUDIO=0; shift ;;
+    --no-open)     OPEN_BROWSER=0; shift ;;
+    --port)        NEXT_PORT="${2:?Missing value for --port}"; shift 2 ;;
+    --studio-port) STUDIO_PORT="${2:?Missing value for --studio-port}"; shift 2 ;;
+    -h|--help)     usage; exit 0 ;;
+    *)
+      echo "[ERROR] Unknown argument: '$1'" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+done
+
+ensure_repo() {
+  if [[ ! -d "$ROBO_ROOT" || ! -f "$ROBO_ROOT/package.json" ]]; then
+    echo "[ERROR] canvas-ai-assistant repo not found at: $ROBO_ROOT" >&2
+    echo "        Set ROBO_PANDA_ROOT=/path/to/canvas-ai-assistant if located elsewhere." >&2
+    exit 1
+  fi
+}
+
+ensure_log_dirs() {
+  mkdir -p \
+    "$ROBO_ROOT/logs/nodejs/runs" \
+    "$ROBO_ROOT/logs/prisma/runs" \
+    "$ROBO_ROOT/logs/chat/runs" \
+    "$ROBO_ROOT/logs/pendo/runs"
+}
+
+read_version() {
+  if [[ -f "$ROBO_ROOT/VERSION.txt" ]]; then
+    tr -d '[:space:]' < "$ROBO_ROOT/VERSION.txt"
+  elif [[ -f "$ROBO_ROOT/public/VERSION.txt" ]]; then
+    tr -d '[:space:]' < "$ROBO_ROOT/public/VERSION.txt"
+  else
+    echo "1.0.1"
+  fi
+}
+
+is_http_up() {
+  curl -fsS --max-time 1.5 "$1" >/dev/null 2>&1
+}
+
+has_database_url() {
+  [[ -n "${DATABASE_URL:-}" ]] && return 0
+  for ef in "$ROBO_ROOT/.env.local" "$ROBO_ROOT/.env"; do
+    if [[ -f "$ef" ]] && grep -Eq '^[[:space:]]*DATABASE_URL[[:space:]]*=[[:space:]]*[^[:space:]#]+' "$ef"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+prisma_config_args=()
+resolve_prisma_config_args() {
+  prisma_config_args=()
+  if [[ ! -f "$ROBO_ROOT/prisma.config.ts" && -f "$ROBO_ROOT/prisma7.config.ts" ]]; then
+    prisma_config_args=(--config prisma7.config.ts)
+  fi
+}
+
+write_state() {
+  cat > "$STATE_FILE" <<EOF
+NEXT_PID=${1:-0}
+STUDIO_PID=${2:-0}
+NEXT_PORT=${NEXT_PORT}
+STUDIO_PORT=${STUDIO_PORT}
+NEXT_RUN_LOG=$(printf '%q' "${3:-}")
+STUDIO_RUN_LOG=$(printf '%q' "${4:-}")
+STARTED_AT="$(date '+%Y-%m-%d %H:%M:%S')"
+EOF
+}
+
+kill_tree() {
+  local pid="${1:-}"
+  if [[ -n "$pid" && "$pid" =~ ^[0-9]+$ ]] && (( pid > 0 )) && kill -0 "$pid" 2>/dev/null; then
+    pkill -P "$pid" 2>/dev/null || true
+    kill "$pid" 2>/dev/null || true
+    sleep 1
+    kill -9 "$pid" 2>/dev/null || true
+    return 0
+  fi
+  return 1
+}
+
+STOPPED_ONCE=0
+stop_services() {
+  (( STOPPED_ONCE == 1 )) && return 0
+  STOPPED_ONCE=1
+
+  local next_pid=0 studio_pid=0 next_run_log="" studio_run_log=""
+  if [[ -f "$STATE_FILE" ]]; then
+    # shellcheck disable=SC1090
+    source "$STATE_FILE" 2>/dev/null || true
+    next_pid="${NEXT_PID:-0}"
+    studio_pid="${STUDIO_PID:-0}"
+    next_run_log="${NEXT_RUN_LOG:-}"
+    studio_run_log="${STUDIO_RUN_LOG:-}"
+  fi
+
+  echo ""
+  echo "============================================================"
+  echo "[ROBO PREFLIGHT STOP] Stopping Canvas AI Assistant services..."
+  echo "============================================================"
+
+  if kill_tree "$next_pid"; then
+    echo "[OK] Stopped Next.js server (PID ${next_pid})."
+  fi
+  if kill_tree "$studio_pid"; then
+    echo "[OK] Stopped Prisma Studio (PID ${studio_pid})."
+  fi
+
+  if [[ -n "$next_run_log" && -f "$next_run_log" ]]; then
+    printf ">>> [%s] Next.js session stopped\n" "$(date '+%Y-%m-%d %H:%M:%S')" >> "$next_run_log"
+    if [[ ! "$next_run_log" -ef "$ROBO_ROOT/logs/nodejs/next_server_latest.log" ]]; then
+      cp -f "$next_run_log" "$ROBO_ROOT/logs/nodejs/next_server_latest.log" 2>/dev/null || true
+    fi
+  fi
+  if [[ -n "$studio_run_log" && -f "$studio_run_log" ]]; then
+    printf ">>> [%s] Prisma Studio session stopped\n" "$(date '+%Y-%m-%d %H:%M:%S')" >> "$studio_run_log"
+    if [[ ! "$studio_run_log" -ef "$ROBO_ROOT/logs/prisma/prisma_studio_latest.log" ]]; then
+      cp -f "$studio_run_log" "$ROBO_ROOT/logs/prisma/prisma_studio_latest.log" 2>/dev/null || true
+    fi
+  fi
+
+  rm -f "$STATE_FILE"
+  echo "============================================================"
+}
+
+show_status() {
+  ensure_repo
+  local ver
+  ver="$(read_version)"
+  echo "============================================================"
+  echo "[Robo_Panda / Canvas AI Assistant Status] (v${ver} · Cloud AI)"
+  echo "  Repo: $ROBO_ROOT"
+  echo "============================================================"
+  if is_http_up "http://127.0.0.1:${NEXT_PORT}/api/health" || is_http_up "http://127.0.0.1:${NEXT_PORT}"; then
+    echo "  Next.js App (:${NEXT_PORT}):     RUNNING -> http://localhost:${NEXT_PORT}"
+  else
+    echo "  Next.js App (:${NEXT_PORT}):     STOPPED"
+  fi
+  if is_http_up "http://127.0.0.1:${STUDIO_PORT}"; then
+    echo "  Prisma Studio (:${STUDIO_PORT}):   RUNNING -> http://localhost:${STUDIO_PORT}"
+  else
+    echo "  Prisma Studio (:${STUDIO_PORT}):   STOPPED"
+  fi
+  if [[ -f "$STATE_FILE" ]]; then
+    # shellcheck disable=SC1090
+    source "$STATE_FILE" 2>/dev/null || true
+    echo "  Tracked Session:          Next PID=${NEXT_PID:-0}, Studio PID=${STUDIO_PID:-0} (since ${STARTED_AT:-?})"
+  else
+    echo "  Tracked Session:          NONE"
+  fi
+  echo "------------------------------------------------------------"
+  echo "  Node.js Server Log:       $ROBO_ROOT/logs/nodejs/next_server_latest.log"
+  echo "  Node.js API Events Log:   $ROBO_ROOT/logs/nodejs/api_events_latest.jsonl"
+  echo "  Prisma Studio Log:        $ROBO_ROOT/logs/prisma/prisma_studio_latest.log"
+  echo "  Prisma SQL Queries Log:   $ROBO_ROOT/logs/prisma/prisma_queries_latest.jsonl"
+  echo "  Cloud AI Chat Log:        $ROBO_ROOT/logs/chat/chat_latest.json"
+  echo "  Pendo Governance Log:     $ROBO_ROOT/logs/pendo/pendo_events_latest.jsonl"
+  echo "============================================================"
+}
+
+start_services() {
+  ensure_repo
+  ensure_log_dirs
+
+  local ver ts
+  ver="$(read_version)"
+  ts="$(date '+%Y%m%d_%H%M%S')"
+
+  if [[ -f "$ROBO_ROOT/scripts/clean-legacy.mjs" ]]; then
+    (cd "$ROBO_ROOT" && node scripts/clean-legacy.mjs --quiet) || true
+  fi
+
+  if [[ ! -d "$ROBO_ROOT/node_modules" ]]; then
+    echo "[*] Installing npm dependencies (first run)..."
+    (cd "$ROBO_ROOT" && npm install)
+  fi
+
+  resolve_prisma_config_args
+  if [[ ! -d "$ROBO_ROOT/node_modules/.prisma/client" ]]; then
+    echo "[*] Generating Prisma Client..."
+    local gen_log="$ROBO_ROOT/logs/prisma/runs/prisma_generate_${ts}.log"
+    (cd "$ROBO_ROOT" && npx prisma generate ${prisma_config_args[@]+"${prisma_config_args[@]}"} 2>&1 | tee "$gen_log")
+  fi
+
+  local next_pid=0 studio_pid=0
+  local next_run_log="" next_latest_log="$ROBO_ROOT/logs/nodejs/next_server_latest.log"
+  local studio_run_log="" studio_latest_log="$ROBO_ROOT/logs/prisma/prisma_studio_latest.log"
+
+  # 1. Start Prisma Studio (:5555) -> logs/prisma/
+  if (( START_STUDIO == 1 )); then
+    if is_http_up "http://127.0.0.1:${STUDIO_PORT}"; then
+      echo "[INFO] Prisma Studio is already running on http://localhost:${STUDIO_PORT}"
+    elif ! has_database_url; then
+      echo "[WARN] DATABASE_URL not found in .env.local / .env — skipping Prisma Studio startup."
+    else
+      studio_run_log="$ROBO_ROOT/logs/prisma/runs/prisma_studio_${ts}.log"
+      printf ">>> [%s] Starting Prisma Studio on port %s\n" "$(date '+%Y-%m-%d %H:%M:%S')" "$STUDIO_PORT" > "$studio_run_log"
+      rm -f "$studio_latest_log"
+      ln "$studio_run_log" "$studio_latest_log" 2>/dev/null || cp -f "$studio_run_log" "$studio_latest_log"
+
+      echo "[*] Starting Prisma Studio on http://localhost:${STUDIO_PORT} (log: logs/prisma/prisma_studio_latest.log)..."
+      if (( BACKGROUND == 1 )); then
+        (
+          cd "$ROBO_ROOT"
+          BROWSER=none nohup npx prisma studio --port "$STUDIO_PORT" --browser none \
+            ${prisma_config_args[@]+"${prisma_config_args[@]}"} >> "$studio_run_log" 2>&1 &
+        )
+        sleep 1
+        studio_pid="$(lsof -tiTCP:"$STUDIO_PORT" -sTCP:LISTEN 2>/dev/null | head -n 1 || echo 0)"
+      else
+        (
+          cd "$ROBO_ROOT"
+          BROWSER=none npx prisma studio --port "$STUDIO_PORT" --browser none \
+            ${prisma_config_args[@]+"${prisma_config_args[@]}"} >> "$studio_run_log" 2>&1
+        ) &
+        studio_pid=$!
+      fi
+    fi
+  fi
+
+  # 2. Start Next.js (:3000) -> logs/nodejs/
+  if (( START_NEXT == 1 )); then
+    if is_http_up "http://127.0.0.1:${NEXT_PORT}/api/health" || is_http_up "http://127.0.0.1:${NEXT_PORT}"; then
+      echo "[INFO] Next.js is already running on http://localhost:${NEXT_PORT}"
+    else
+      local npm_script="dev"
+      if (( PROD_MODE == 1 )); then
+        npm_script="start"
+        if [[ ! -d "$ROBO_ROOT/.next" ]]; then
+          echo "[*] Building production bundle (npm run build)..."
+          (cd "$ROBO_ROOT" && npm run build)
+        fi
+      fi
+
+      next_run_log="$ROBO_ROOT/logs/nodejs/runs/next_server_${ts}.log"
+      printf ">>> [%s] Starting Next.js (%s) on port %s\n" "$(date '+%Y-%m-%d %H:%M:%S')" "$npm_script" "$NEXT_PORT" > "$next_run_log"
+      rm -f "$next_latest_log"
+      ln "$next_run_log" "$next_latest_log" 2>/dev/null || cp -f "$next_run_log" "$next_latest_log"
+
+      echo "[*] Starting Robo_Panda Next.js (${npm_script}) on http://localhost:${NEXT_PORT} (log: logs/nodejs/next_server_latest.log)..."
+      if (( BACKGROUND == 1 )); then
+        (cd "$ROBO_ROOT" && PORT="$NEXT_PORT" nohup npm run "$npm_script" >> "$next_run_log" 2>&1 &)
+        sleep 1
+        next_pid="$(lsof -tiTCP:"$NEXT_PORT" -sTCP:LISTEN 2>/dev/null | head -n 1 || echo 0)"
+      else
+        (cd "$ROBO_ROOT" && PORT="$NEXT_PORT" npm run "$npm_script" 2>&1 | tee -a "$next_run_log") &
+        next_pid=$!
+      fi
+    fi
+  fi
+
+  write_state "$next_pid" "$studio_pid" "$next_run_log" "$studio_run_log"
+
+  if (( BACKGROUND == 0 )); then
+    trap 'stop_services' EXIT INT TERM
+  fi
+
+  if (( START_STUDIO == 1 )); then
+    for _ in $(seq 1 20); do
+      if is_http_up "http://127.0.0.1:${STUDIO_PORT}"; then
+        if (( BACKGROUND == 1 )); then
+          studio_pid="$(lsof -tiTCP:"$STUDIO_PORT" -sTCP:LISTEN 2>/dev/null | head -n 1 || echo "$studio_pid")"
+          write_state "$next_pid" "$studio_pid" "$next_run_log" "$studio_run_log"
+        fi
+        echo "[OK] Prisma Studio ready at http://localhost:${STUDIO_PORT}"
+        (( OPEN_BROWSER == 1 )) && command -v open >/dev/null 2>&1 && open "http://localhost:${STUDIO_PORT}"
+        break
+      fi
+      (( BACKGROUND == 0 && studio_pid > 0 )) && { kill -0 "$studio_pid" 2>/dev/null || break; }
+      sleep 1
+    done
+  fi
+
+  if (( START_NEXT == 1 )); then
+    for _ in $(seq 1 35); do
+      if is_http_up "http://127.0.0.1:${NEXT_PORT}/api/health" || is_http_up "http://127.0.0.1:${NEXT_PORT}"; then
+        if (( BACKGROUND == 1 )); then
+          next_pid="$(lsof -tiTCP:"$NEXT_PORT" -sTCP:LISTEN 2>/dev/null | head -n 1 || echo "$next_pid")"
+          write_state "$next_pid" "$studio_pid" "$next_run_log" "$studio_run_log"
+        fi
+        echo "[OK] Robo_Panda v${ver} ready at http://localhost:${NEXT_PORT}"
+        (( OPEN_BROWSER == 1 )) && command -v open >/dev/null 2>&1 && open "http://localhost:${NEXT_PORT}"
+        break
+      fi
+      (( BACKGROUND == 0 && next_pid > 0 )) && { kill -0 "$next_pid" 2>/dev/null || break; }
+      sleep 1
+    done
+  fi
+
+  echo "------------------------------------------------------------"
+  echo "  Node.js Log:       $next_latest_log"
+  echo "  Prisma Studio Log: $studio_latest_log"
+  if (( BACKGROUND == 1 )); then
+    echo "  Stop services:     $0 stop"
+    echo "------------------------------------------------------------"
+  else
+    echo "  (Press Ctrl+C to stop both Next.js and Prisma Studio cleanly)"
+    echo "------------------------------------------------------------"
+    if (( next_pid > 0 )); then
+      wait "$next_pid" || true
+    elif (( studio_pid > 0 )); then
+      wait "$studio_pid" || true
+    fi
+  fi
+}
+
+tail_logs() {
+  ensure_repo
+  ensure_log_dirs
+  local target="${SUBCMD_ARGS[0]:-node}"
+  case "$target" in
+    node|nodejs|next)   tail -n 60 -f "$ROBO_ROOT/logs/nodejs/next_server_latest.log" ;;
+    prisma|studio)      tail -n 60 -f "$ROBO_ROOT/logs/prisma/prisma_studio_latest.log" ;;
+    queries|sql)        tail -n 60 -f "$ROBO_ROOT/logs/prisma/prisma_queries_latest.jsonl" ;;
+    chat|ai)            cat "$ROBO_ROOT/logs/chat/chat_latest.json" ;;
+    pendo)              tail -n 60 -f "$ROBO_ROOT/logs/pendo/pendo_events_latest.jsonl" ;;
+    all)                tail -n 30 -f "$ROBO_ROOT/logs/nodejs/next_server_latest.log" "$ROBO_ROOT/logs/prisma/prisma_studio_latest.log" ;;
+    *)
+      echo "[ERROR] Unknown log target '$target' (use: node, prisma, queries, chat, pendo, all)" >&2
+      exit 1
+      ;;
+  esac
+}
+
+package_ai_handoff() {
+  ensure_repo
+  local ts ver out_zip
+  ts="$(date '+%Y%m%d_%H%M%S')"
+  ver="$(read_version)"
+  out_zip="${HOME}/Desktop/canvas_ai_assistant_v${ver}_ai_handoff_${ts}.zip"
+  mkdir -p "$(dirname "$out_zip")"
+
+  ROBO_ROOT_ENV="$ROBO_ROOT" OUT_ZIP_ENV="$out_zip" python3 - <<'PY'
+import os
+import zipfile
+
+root = os.path.abspath(os.environ["ROBO_ROOT_ENV"])
+out_zip = os.environ["OUT_ZIP_ENV"]
+exclude_dirs = {"node_modules", ".next", "out", "build", ".git", ".vercel", "canvas_agent", "generated", "__pycache__"}
+
+added = 0
+with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel_dir = os.path.relpath(dirpath, root)
+        dirnames[:] = [
+            d for d in sorted(dirnames)
+            if d not in exclude_dirs and not (rel_dir.startswith("logs") and d == "runs")
+        ]
+        for fn in sorted(filenames):
+            if fn in (".DS_Store", "tsconfig.tsbuildinfo") or fn.endswith((".log", ".jsonl", ".pem")):
+                continue
+            if fn.startswith(".env") and fn != ".env.example":
+                continue
+            if (rel_dir == "logs" or rel_dir.startswith("logs" + os.sep)) and fn != ".gitkeep":
+                continue
+            full_p = os.path.join(dirpath, fn)
+            arc_p = fn if rel_dir == "." else os.path.join(rel_dir, fn)
+            zf.write(full_p, arcname=arc_p)
+            added += 1
+
+print(f"[OK] Created clean, secret-free AI handoff bundle ({added} files):")
+print(f"     {out_zip}")
+print("     Excluded: node_modules/, .next/, .git/, .env*, and runtime logs/{nodejs,prisma,chat,pendo}/*.")
+PY
+}
+
+case "$ACTION" in
+  start)
+    start_services
+    ;;
+  stop)
+    stop_services
+    ;;
+  status)
+    show_status
+    ;;
+  logs)
+    tail_logs
+    ;;
+  doctor)
+    ensure_repo
+    (cd "$ROBO_ROOT" && npm run doctor ${SUBCMD_ARGS[@]+"${SUBCMD_ARGS[@]}"})
+    ;;
+  check)
+    ensure_repo
+    (cd "$ROBO_ROOT" && npm run check ${SUBCMD_ARGS[@]+"${SUBCMD_ARGS[@]}"})
+    ;;
+  replay)
+    ensure_repo
+    (cd "$ROBO_ROOT" && npm run replay ${SUBCMD_ARGS[@]+"${SUBCMD_ARGS[@]}"})
+    ;;
+  db-push)
+    ensure_repo
+    ensure_log_dirs
+    resolve_prisma_config_args
+    TS_DB="$(date '+%Y%m%d_%H%M%S')"
+    (cd "$ROBO_ROOT" && npx prisma db push ${prisma_config_args[@]+"${prisma_config_args[@]}"} 2>&1 | tee "$ROBO_ROOT/logs/prisma/runs/prisma_db_push_${TS_DB}.log")
+    ;;
+  seed)
+    ensure_repo
+    ensure_log_dirs
+    TS_SD="$(date '+%Y%m%d_%H%M%S')"
+    (cd "$ROBO_ROOT" && npx tsx --conditions=react-server scripts/seed-pendo.ts 2>&1 | tee "$ROBO_ROOT/logs/prisma/runs/prisma_seed_${TS_SD}.log")
+    ;;
+  package-ai)
+    package_ai_handoff
+    ;;
+esac

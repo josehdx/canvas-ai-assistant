@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/server/db';
+import { appendServiceJsonl } from '@/lib/server/logger';
 
 export async function POST(req: NextRequest) {
+  const t0 = Date.now();
   try {
     const body = await req.json();
-
-    // RevenueCat nests the actual webhook data inside an "event" object
     const event = body.event;
 
     if (!event) {
@@ -14,34 +14,40 @@ export async function POST(req: NextRequest) {
 
     const { type, app_user_id } = event;
 
-    // Process only initial purchases and renewals
     if (type === 'INITIAL_PURCHASE' || type === 'RENEWAL') {
       if (!app_user_id) {
         return NextResponse.json({ error: 'Missing app_user_id in event' }, { status: 400 });
       }
 
-      // Atomically increment the user's tokens and activate their subscription
       await db.user.update({
-        where: {
-          id: app_user_id,
-        },
+        where: { id: app_user_id },
         data: {
           subscriptionStatus: 'active',
-          tokensRemaining: {
-            increment: 500, // Adjust this amount based on your tier limits
-          },
+          tokensRemaining: { increment: 500 },
         },
       });
 
-      console.log(`[RevenueCat] Processed ${type} for user: ${app_user_id}`);
+      appendServiceJsonl('nodejs', 'api_events', {
+        route: '/api/webhooks/revenuecat',
+        method: 'POST',
+        status: 200,
+        eventType: type,
+        appUserId: app_user_id,
+        durationMs: Date.now() - t0,
+      });
     }
 
-    // Always return a 200 OK as quickly as possible to prevent RevenueCat from retrying
     return NextResponse.json({ received: true }, { status: 200 });
   } catch (error) {
     console.error('[RevenueCat Webhook Error]:', error);
-    
-    // Returning a 500 tells RevenueCat to retry the webhook delivery later
+    const message = error instanceof Error ? error.message : 'Webhook processing error';
+    appendServiceJsonl('nodejs', 'api_events', {
+      route: '/api/webhooks/revenuecat',
+      method: 'POST',
+      status: 500,
+      error: message,
+      durationMs: Date.now() - t0,
+    });
     return NextResponse.json(
       { error: 'Internal server error processing webhook' },
       { status: 500 }

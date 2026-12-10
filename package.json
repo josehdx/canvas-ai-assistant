@@ -1,12 +1,22 @@
 {
-  "name": "robo_panda",
-  "version": "0.1.0",
+  "name": "canvas-ai-assistant",
+  "version": "1.0.1",
   "private": true,
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "typecheck": "tsc --noEmit",
+    "studio": "prisma studio --port 5555",
+    "db:generate": "prisma generate",
+    "db:push": "prisma db push",
+    "db:seed": "npx tsx --conditions=react-server scripts/seed-pendo.ts",
+    "doctor": "node scripts/doctor.mjs",
+    "verify": "npx tsx --conditions=react-server scripts/verify-robo-e2e.ts",
+    "replay": "npx tsx --conditions=react-server scripts/replay-chat-log.ts",
+    "clean:legacy": "node scripts/clean-legacy.mjs",
+    "check": "npm run typecheck && npm run verify && npm run replay -- --self-test"
   },
   "dependencies": {
     "@ai-sdk/google": "^4.0.114",

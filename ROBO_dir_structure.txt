@@ -1,0 +1,116 @@
+# Canvas AI Assistant (Robo_Panda) — Project Directory & Logs Structure (v1.0.1)
+
+/Users/jose/Documents/Git/canvas-ai-assistant/
+├── VERSION.txt                      # Canonical release version ("1.0.1") synced with package.json & public/VERSION.txt
+├── ROBO_dir_structure.txt           # Permanent root directory & multi-service logs map (verified by npm run verify)
+├── CHANGELOG.md                     # Release history and architectural changelog (v0.1.0 through v1.0.1)
+├── CLAUDE.md                        # AI engineering invariants (Canvas role gate, domain lock, AI SDK v7, Prisma v7, Pendo rules)
+├── AGENTS.md                        # Next.js 16 managed agent rules block
+├── README.md                        # Setup guide, Cloud Gemini failover stack, Prisma Studio workflow, and npm scripts
+│
+├── package.json                     # Scripts (`dev`, `build`, `start`, `lint`, `typecheck`, `studio`, `db:*`, `doctor`, `verify`, `replay`, `check`)
+├── package-lock.json                # Locked dependency tree (synced to version "1.0.1")
+├── prisma.config.ts                 # Canonical Prisma v7 CLI config (loads .env.local + .env, schema: prisma/schema.prisma)
+├── next.config.ts                   # Standalone Next.js 16 config + NEXT_PUBLIC_APP_VERSION injection
+├── tsconfig.json                    # Strict TypeScript config (`@/*` -> `./src/*`)
+├── eslint.config.mjs                # ESLint 9 flat config (Next.js core-web-vitals + TypeScript)
+├── postcss.config.mjs               # Tailwind CSS v4 PostCSS config
+├── tailwind.config.ts               # Tailwind content paths (`./src/components/**`, `./src/app/**`)
+├── skills-lock.json                 # Locked Prisma v7 agent skills manifest (`.agents/`, `.claude/`, `.windsurf/`)
+├── Dockerfile                       # Multi-stage Node 20 Alpine standalone container build
+├── docker-compose.yml               # Production app + Caddy 2 reverse-proxy stack
+├── Caddyfile                        # HTTPS reverse proxy forwarding to `app:3000`
+├── .env.example                     # Template for `GOOGLE_GENERATIVE_AI_API_KEY`, `TAVILY_API_KEY`, `DATABASE_URL`, `ROBO_*`
+├── .gitignore                       # Ignores `node_modules`, `.next`, `.env*` (except `!.env.example`), and runtime `logs/**`
+│
+├── prisma/
+│   └── schema.prisma                # PostgreSQL schema: `User`, `PendoAccount`, `PendoVisitor`, `PendoGuideEvent`, `PendoTrackEvent`
+│
+├── logs/                            # [Multi-Service Structured Logs — gitignored except `.gitkeep` placeholders]
+│   ├── .gitkeep
+│   ├── nodejs/                      # [1. Node.js / Next.js Web & API Service Logs]
+│   │   ├── .gitkeep
+│   │   ├── next_server_latest.log           # Live stdout/stderr from `npm run dev` / `npm run start` (via robo_preflight)
+│   │   ├── api_events_latest.jsonl          # Structured route events (`/api/chat`, `/api/releases`, `/api/scan-qr`, `/api/webhooks/*`)
+│   │   └── runs/{next_server_<ts>.log, api_events_<YYYYMMDD>.jsonl}
+│   ├── prisma/                      # [2. Prisma Studio & Prisma ORM Database Logs]
+│   │   ├── .gitkeep
+│   │   ├── prisma_studio_latest.log         # Live stdout/stderr from `npx prisma studio` (:5555 via robo_preflight)
+│   │   ├── prisma_queries_latest.jsonl      # Structured Prisma Client `$on('query'|'warn'|'error')` SQL & latency log
+│   │   └── runs/{prisma_studio_<ts>.log, prisma_queries_<YYYYMMDD>.jsonl, prisma_db_push_<ts>.log, prisma_seed_<ts>.log}
+│   ├── chat/                        # [3. Cloud AI Gemini Failover & Tool-Call Transcripts]
+│   │   ├── .gitkeep
+│   │   ├── chat_latest.json                 # Latest `/api/chat` run (selected Gemini model, failover hops, tool calls, latency)
+│   │   └── runs/chat_<ts>_<id>.json         # Immutable per-turn transcripts (API keys & DB credentials strictly redacted)
+│   └── pendo/                       # [4. Pendo-Spec Telemetry & Dirty-Data Governance Logs]
+│       ├── .gitkeep
+│       ├── pendo_events_latest.jsonl        # Stream of `initialize`, `guide_event`, and `track` hygiene audit results
+│       └── runs/pendo_events_<YYYYMMDD>.jsonl
+│
+├── src/
+│   ├── app/
+│   │   ├── layout.tsx               # Root layout, header with `v1.0.1` badge, `<UpdateBanner />`, `<ThemeToggle />`, footer
+│   │   ├── page.tsx                 # Main Canvas LMS assistant chat UI + `<PendoReleaseBar />` + QR & escalation cards
+│   │   ├── globals.css              # Tailwind v4 theme variables & dark-mode variant
+│   │   ├── favicon.ico              # Application favicon
+│   │   ├── analytics/page.tsx       # Server-rendered Pendo Guide V1 vs V2 & Dirty-Data Governance dashboard
+│   │   └── api/
+│   │       ├── health/route.ts              # `GET /api/health`: zero-cost readiness, version, and masked env check
+│   │       ├── chat/route.ts                # `POST /api/chat`: 7-model Gemini SSE failover + tool loop + `logs/chat/` writer
+│   │       ├── releases/route.ts            # `GET /api/releases`: live Instructure release-notes scraper + Gemini role summaries
+│   │       ├── pendo/route.ts               # `POST /api/pendo`: Pendo ingestion + property hygiene audit + `logs/pendo/` writer
+│   │       ├── pendo/export/route.ts        # `GET /api/pendo/export`: UTF-8 BOM CSV exporter (`guide_events`, `track_events`, `dirty_audit`)
+│   │       ├── convert/route.ts             # `POST /api/convert`: text-to-QR Data URL endpoint
+│   │       ├── scan-qr/route.ts             # `POST /api/scan-qr`: image upload QR decoder (delegates to `qr-decoder.ts`)
+│   │       ├── qr/generate/route.ts         # `POST /api/qr/generate`: QR Data URL generator
+│   │       ├── qr/decode/route.ts           # `POST /api/qr/decode`: QR image decoder
+│   │       └── webhooks/revenuecat/route.ts # `POST /api/webhooks/revenuecat`: atomic `User.tokensRemaining` subscription top-up
+│   ├── components/                  # [Unified React UI Components — consolidated from `src/app/components/`]
+│   │   ├── PendoReleaseBar.tsx      # Persona switcher (Instructor/Admin/Student), live release banner, chips, & micro-poll
+│   │   ├── QRScanner.tsx            # Camera QR scanner (`html5-qrcode`)
+│   │   ├── ThemeProvider.tsx        # Dark/light theme provider wrapper
+│   │   ├── ThemeToggle.tsx          # Header theme toggle button
+│   │   └── UpdateBanner.tsx         # Polls `/VERSION.txt` every 60s to prompt reload on new deployments
+│   └── lib/
+│       ├── pendo-shim.ts            # Browser `window.pendo` SDK (`initialize`, `track`, `recordGuide`, `validateEnvironment`)
+│       ├── pendo-governance.ts      # Pure `auditEventProperties()` Pendo schema validator (shared by API & offline E2E tests)
+│       └── server/
+│           ├── logger.ts            # Secret-redacted multi-service logger (`logs/nodejs`, `logs/prisma`, `logs/chat`, `logs/pendo`)
+│           ├── db.ts                # Prisma v7 `PrismaPg` singleton piping `$on('query'|'warn'|'error')` into `logs/prisma/`
+│           ├── ai-tools.ts          # AI SDK v7 tools (`inputSchema`): `search_canvas`, `generate_doc_link`, `escalate_to_human`
+│           ├── tavily.ts            # Lazy-initialized `@tavily/core` client hard-locked to `community.instructure.com`
+│           ├── qr-encoder.ts        # PNG Data-URL and SVG QR encoder (`qrcode`)
+│           └── qr-decoder.ts        # Raw RGBA image QR decoder (`sharp` + `jsqr`)
+│
+├── scripts/
+│   ├── robo_preflight               # Reference copy of ~/Documents/robo_preflight dual-service launcher
+│   ├── doctor.mjs                   # Zero-cost prerequisites, Prisma config, `.env`, port, and `logs/*` doctor (`npm run doctor`)
+│   ├── verify-robo-e2e.ts           # Deterministic offline E2E test suite (`npm run verify`)
+│   ├── replay-chat-log.ts           # Sub-second offline replay of `logs/chat/chat_latest.json` (`npm run replay`)
+│   ├── clean-legacy.mjs             # Removes legacy `canvas_agent/`, `prisma7.config.ts`, & `src/app/components/` (`npm run clean:legacy`)
+│   └── seed-pendo.ts                # Idempotent 90-visitor, V1/V2 experiment, & dirty-data Neon seeder (`npm run db:seed`)
+│
+├── docs/
+│   ├── detailed_walkthrough_of_the_4_phases.md
+│   ├── robo_panda_project_build_summary.md
+│   ├── Canvas LMS Subscription Tiers.pdf
+│   ├── Key Differences — Robo_Panda vs. Pendo Agent Analytics.pdf
+│   ├── Zight 2026-11-09 at 9.38.21 PM.jpg
+│   ├── Zight 2026-11-10 at 2.45.23 PM.jpg
+│   ├── pendo in-app.jpg
+│   ├── pendo_Shim.jpg
+│   └── fixtures/
+│       └── test-qr.png              # Relocated QR fixture verified offline by `npm run verify`
+│
+└── public/
+    ├── VERSION.txt                  # Public runtime version file polled by `<UpdateBanner />` ("1.0.1")
+    ├── file.svg
+    ├── globe.svg
+    ├── next.svg
+    ├── vercel.svg
+    └── window.svg
+
+
+# Companion Host Preflight Launcher
+~/Documents/robo_preflight           # Automates `npm run dev` (:3000 -> logs/nodejs/) + `npx prisma studio` (:5555 -> logs/prisma/)
+~/.robo_preflight_state.env          # Transient PID/port session state file (removed automatically on `stop` / `Ctrl+C`)

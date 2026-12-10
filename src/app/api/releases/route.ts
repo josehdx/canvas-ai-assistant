@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { google } from '@ai-sdk/google';
 import { generateText } from 'ai';
+import { appendServiceJsonl } from '@/lib/server/logger';
 
 const CATEGORY_URL =
   'https://community.instructure.com/en/instructure/categories/canvas-release-notes';
@@ -815,6 +816,16 @@ export async function GET(req: NextRequest) {
     });
   }
 
+  const t0 = Date.now();
   const payload = await inflightReleasesPromise;
+  appendServiceJsonl('nodejs', 'api_events', {
+    route: '/api/releases',
+    method: 'GET',
+    status: 200,
+    source: payload.source,
+    summaryEngine: payload.summaryEngine,
+    releasesCount: payload.latestReleases.length,
+    durationMs: Date.now() - t0,
+  });
   return NextResponse.json(payload);
 }
