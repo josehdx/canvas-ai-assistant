@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+# Tracked Git pre-commit hook for canvas-ai-assistant (Robo_Panda)
+# 1. Automatically bumps VERSION.txt (unless already manually bumped) and syncs
+#    public/VERSION.txt, package.json, package-lock.json, ROBO_dir_structure.txt, CHANGELOG.md, & .env.example.
+# 2. Verifies version/changelog sync, Python syntax (py_compile), and hook syntax (bash -n).
+# Bypass once if needed with: SKIP_VERSION_BUMP=1 git commit ... (or git commit --no-verify)
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+
+python3 "$REPO_ROOT/scripts/bump_version.py" --pre-commit
+python3 "$REPO_ROOT/scripts/bump_version.py" --verify-sync >/dev/null
+
+python3 -m py_compile "$REPO_ROOT/scripts/bump_version.py"
+bash -n "$REPO_ROOT/.githooks/pre-commit"

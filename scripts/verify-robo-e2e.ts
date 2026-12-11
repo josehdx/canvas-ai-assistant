@@ -46,6 +46,8 @@ async function main() {
     'logger.ts',
     'pendo-governance.ts',
     'doctor.mjs',
+    'bump_version.py',
+    'pre-commit',
     'verify-robo-e2e.ts',
     'replay-chat-log.ts',
   ]) {

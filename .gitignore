@@ -46,6 +46,10 @@ yarn-error.log*
 next-env.d.ts
 /src/generated/prisma
 
+# Python bytecode cache
+__pycache__/
+*.py[cod]
+
 # OS / Editor metadata
 .DS_Store
 .idea/

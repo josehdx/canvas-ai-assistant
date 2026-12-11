@@ -1,6 +1,6 @@
 {
   "name": "canvas-ai-assistant",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -16,6 +16,8 @@
     "verify": "npx tsx --conditions=react-server scripts/verify-robo-e2e.ts",
     "replay": "npx tsx --conditions=react-server scripts/replay-chat-log.ts",
     "clean:legacy": "node scripts/clean-legacy.mjs",
+    "bump": "python3 scripts/bump_version.py",
+    "bump:hook": "python3 scripts/bump_version.py --install-hook",
     "check": "npm run typecheck && npm run verify && npm run replay -- --self-test"
   },
   "dependencies": {

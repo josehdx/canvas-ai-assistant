@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 
@@ -58,17 +59,47 @@ async function main() {
     fail(`Node.js v${process.versions.node} detected; Node.js 20+ required`);
   }
 
-  // 2. Version Sync (VERSION.txt == public/VERSION.txt == package.json)
+  // 2. Version Sync (VERSION.txt == public/VERSION.txt == package.json == package-lock.json) & Hook
+  const lockPath = path.join(root, 'package-lock.json');
   if (fs.existsSync(pkgPath) && fs.existsSync(pubVerPath)) {
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
     const pubVer = fs.readFileSync(pubVerPath, 'utf8').trim();
-    if (pkg.version === ver && pubVer === ver) {
-      pass(`Version sync verified: VERSION.txt == public/VERSION.txt == package.json (${ver})`);
+    const lockOk =
+      !fs.existsSync(lockPath) ||
+      (() => {
+        const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+        return lock.version === ver && lock.packages?.['']?.version === ver;
+      })();
+    if (pkg.version === ver && pubVer === ver && lockOk) {
+      pass(`Version sync verified: VERSION.txt == public/VERSION.txt == package.json == package-lock.json (${ver})`);
     } else {
       fail(`Version mismatch: VERSION.txt=${ver}, public/VERSION.txt=${pubVer}, package.json=${pkg.version}`);
     }
   } else {
     fail('Missing package.json or public/VERSION.txt');
+  }
+
+  const bumpScriptPath = path.join(root, 'scripts', 'bump_version.py');
+  const preCommitPath = path.join(root, '.githooks', 'pre-commit');
+  if (fs.existsSync(bumpScriptPath) && fs.existsSync(preCommitPath)) {
+    if (fs.existsSync(path.join(root, '.git'))) {
+      try {
+        const hooksPath = execFileSync('git', ['-C', root, 'config', '--get', 'core.hooksPath'], {
+          encoding: 'utf8',
+        }).trim();
+        if (hooksPath === '.githooks') {
+          pass('Auto-version pre-commit hook active (core.hooksPath=.githooks)');
+        } else {
+          warn('Git pre-commit hook not active yet (run: npm run bump:hook)');
+        }
+      } catch {
+        warn('Git pre-commit hook not active yet (run: npm run bump:hook)');
+      }
+    } else {
+      pass('Auto-version scripts present (scripts/bump_version.py, .githooks/pre-commit)');
+    }
+  } else {
+    warn('Missing scripts/bump_version.py or .githooks/pre-commit');
   }
 
   // 3. Required Root Blueprint & Prisma v7 Files

@@ -1,5 +1,9 @@
 # Canvas AI Assistant (Robo_Panda) — Changelog
 
+## [1.0.2] — 2026-12-11
+### Changed
+- Automated pre-commit version bump covering `.githooks/pre-commit`, `.gitignore`, `scripts/bump_version.py`, `scripts/doctor.mjs`, `scripts/verify-robo-e2e.ts`.
+
 ## [1.0.1] — 2026-12-10
 ### Added
 - **Multi-Service Structured Logging (`logs/nodejs/`, `logs/prisma/`, `logs/chat/`, `logs/pendo/` & `src/lib/server/logger.ts`):** Added secret-redacted per-service logs covering Next.js runtime/API events, Prisma Studio & Prisma ORM `$on('query'|'warn'|'error')` SQL telemetry, Cloud Gemini 7-model failover & tool-call transcripts, and Pendo-Spec dirty-data governance audits.
