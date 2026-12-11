@@ -4,8 +4,8 @@
 ├── VERSION.txt                      # Canonical release version ("1.0.1") synced with package.json & public/VERSION.txt
 ├── ROBO_dir_structure.txt           # Permanent root directory & multi-service logs map (verified by npm run verify)
 ├── CHANGELOG.md                     # Release history and architectural changelog (v0.1.0 through v1.0.1)
-├── CLAUDE.md                        # AI engineering invariants (Canvas role gate, domain lock, AI SDK v7, Prisma v7, Pendo rules)
-├── AGENTS.md                        # Next.js 16 managed agent rules block
+├── CLAUDE.md                        # AI engineering invariants + incremental SEARCH/REPLACE & minimal-context contract
+├── AGENTS.md                        # Next.js 16 managed agent rules + cross-agent incremental SEARCH/REPLACE contract
 ├── README.md                        # Setup guide, Cloud Gemini failover stack, Prisma Studio workflow, and npm scripts
 │
 ├── package.json                     # Scripts (`dev`, `build`, `start`, `lint`, `typecheck`, `studio`, `db:*`, `doctor`, `verify`, `replay`, `check`)
@@ -20,6 +20,7 @@
 ├── Dockerfile                       # Multi-stage Node 20 Alpine standalone container build
 ├── docker-compose.yml               # Production app + Caddy 2 reverse-proxy stack
 ├── Caddyfile                        # HTTPS reverse proxy forwarding to `app:3000`
+├── .cursorrules                     # Cursor IDE incremental SEARCH/REPLACE & minimal-context editing rules
 ├── .env.example                     # Template for `GOOGLE_GENERATIVE_AI_API_KEY`, `TAVILY_API_KEY`, `DATABASE_URL`, `ROBO_*`
 ├── .gitignore                       # Ignores `node_modules`, `.next`, `.env*` (except `!.env.example`), and runtime `logs/**`
 │
