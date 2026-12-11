@@ -26,7 +26,7 @@ SUBCMD_ARGS=()
 
 usage() {
   cat <<EOF
-Usage: $0 [start|web-only|studio-only|stop|status|logs|doctor|check|replay|db-push|seed|package-ai] [options]
+Usage: $0 [start|web-only|studio-only|stop|status|logs|doctor|check|replay|db-push|seed|db-snapshot|package-ai] [options]
 
 Commands:
   start          DEFAULT: Start BOTH 'npm run dev' (:${NEXT_PORT}) and 'npx prisma studio' (:${STUDIO_PORT}),
@@ -35,12 +35,13 @@ Commands:
   studio-only    Start Prisma Studio ONLY (:${STUDIO_PORT} -> logs/prisma/prisma_studio_latest.log).
   stop           Stop background/tracked Next.js and Prisma Studio services cleanly.
   status         Show live Next.js (:${NEXT_PORT}) & Prisma Studio (:${STUDIO_PORT}) health, PIDs, and all 4 log folders.
-  logs [target]  Tail live logs: 'node' (default), 'prisma', 'queries', 'chat', 'pendo', or 'all'.
+  logs [target]  Inspect logs: 'node' (default), 'prisma', 'queries', 'snapshot', 'chat', 'pendo', 'pendo-snapshot', or 'all'.
   doctor         Run 'npm run doctor' (prerequisites, Prisma v7 config, .env keys, log dirs, ports).
-  check          Run 'npm run check' (tsc --noEmit + offline E2E verify + chat log replay).
+  check          Run 'npm run check' (tsc --noEmit + offline E2E verify + chat replay + db-snapshot self-test).
   replay         Run 'npm run replay' on logs/chat/chat_latest.json (or -- --self-test).
   db-push        Run 'npx prisma db push' and archive CLI output in logs/prisma/runs/.
-  seed           Run 'npm run db:seed' (90 Canvas visitors + V1/V2 guide data) and log to logs/prisma/runs/.
+  seed           Run 'npm run db:seed' (90 Canvas visitors + V1/V2 guide data) and capture DB snapshots.
+  db-snapshot    Print & archive all 5 Prisma tables into logs/prisma/ and Pendo tables into logs/pendo/.
   package-ai     Create ~/Desktop/canvas_ai_assistant_v<ver>_ai_handoff_<ts>.zip (clean, secret-free).
 
 Options (for start / web-only / studio-only):
@@ -68,12 +69,13 @@ if (( $# > 0 )); then
     replay)                    ACTION="replay"; shift ;;
     db-push|push)              ACTION="db-push"; shift ;;
     seed|db-seed)              ACTION="seed"; shift ;;
+    db-snapshot|snapshot|db-dump) ACTION="db-snapshot"; shift ;;
     package-ai|handoff|zip)    ACTION="package-ai"; shift ;;
     -h|--help)                 usage; exit 0 ;;
   esac
 fi
 
-if [[ "$ACTION" == "logs" || "$ACTION" == "doctor" || "$ACTION" == "check" || "$ACTION" == "replay" || "$ACTION" == "package-ai" ]]; then
+if [[ "$ACTION" == "logs" || "$ACTION" == "doctor" || "$ACTION" == "check" || "$ACTION" == "replay" || "$ACTION" == "db-snapshot" || "$ACTION" == "package-ai" ]]; then
   SUBCMD_ARGS=("$@")
   set --
 fi
@@ -241,8 +243,10 @@ show_status() {
   echo "  Node.js API Events Log:   $ROBO_ROOT/logs/nodejs/api_events_latest.jsonl"
   echo "  Prisma Studio Log:        $ROBO_ROOT/logs/prisma/prisma_studio_latest.log"
   echo "  Prisma SQL Queries Log:   $ROBO_ROOT/logs/prisma/prisma_queries_latest.jsonl"
+  echo "  Prisma DB Snapshot:       $ROBO_ROOT/logs/prisma/db_snapshot_latest.md"
   echo "  Cloud AI Chat Log:        $ROBO_ROOT/logs/chat/chat_latest.json"
   echo "  Pendo Governance Log:     $ROBO_ROOT/logs/pendo/pendo_events_latest.jsonl"
+  echo "  Pendo DB Snapshot:        $ROBO_ROOT/logs/pendo/pendo_snapshot_latest.md"
   echo "============================================================"
 }
 
@@ -400,11 +404,13 @@ tail_logs() {
     node|nodejs|next)   tail -n 60 -f "$ROBO_ROOT/logs/nodejs/next_server_latest.log" ;;
     prisma|studio)      tail -n 60 -f "$ROBO_ROOT/logs/prisma/prisma_studio_latest.log" ;;
     queries|sql)        tail -n 60 -f "$ROBO_ROOT/logs/prisma/prisma_queries_latest.jsonl" ;;
+    snapshot|db)        cat "$ROBO_ROOT/logs/prisma/db_snapshot_latest.md" ;;
     chat|ai)            cat "$ROBO_ROOT/logs/chat/chat_latest.json" ;;
     pendo)              tail -n 60 -f "$ROBO_ROOT/logs/pendo/pendo_events_latest.jsonl" ;;
+    pendo-snapshot)     cat "$ROBO_ROOT/logs/pendo/pendo_snapshot_latest.md" ;;
     all)                tail -n 30 -f "$ROBO_ROOT/logs/nodejs/next_server_latest.log" "$ROBO_ROOT/logs/prisma/prisma_studio_latest.log" ;;
     *)
-      echo "[ERROR] Unknown log target '$target' (use: node, prisma, queries, chat, pendo, all)" >&2
+      echo "[ERROR] Unknown log target '$target' (use: node, prisma, queries, snapshot, chat, pendo, pendo-snapshot, all)" >&2
       exit 1
       ;;
   esac
@@ -489,6 +495,12 @@ case "$ACTION" in
     ensure_log_dirs
     TS_SD="$(date '+%Y%m%d_%H%M%S')"
     (cd "$ROBO_ROOT" && npx tsx --conditions=react-server scripts/seed-pendo.ts 2>&1 | tee "$ROBO_ROOT/logs/prisma/runs/prisma_seed_${TS_SD}.log")
+    (cd "$ROBO_ROOT" && npx tsx --conditions=react-server scripts/db-snapshot.ts) || true
+    ;;
+  db-snapshot)
+    ensure_repo
+    ensure_log_dirs
+    (cd "$ROBO_ROOT" && npx tsx --conditions=react-server scripts/db-snapshot.ts ${SUBCMD_ARGS[@]+"${SUBCMD_ARGS[@]}"})
     ;;
   package-ai)
     package_ai_handoff

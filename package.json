@@ -1,6 +1,6 @@
 {
   "name": "canvas-ai-assistant",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "private": true,
   "scripts": {
     "dev": "next dev",
@@ -12,6 +12,7 @@
     "db:generate": "prisma generate",
     "db:push": "prisma db push",
     "db:seed": "npx tsx --conditions=react-server scripts/seed-pendo.ts",
+    "db:snapshot": "npx tsx --conditions=react-server scripts/db-snapshot.ts",
     "doctor": "node scripts/doctor.mjs",
     "verify": "npx tsx --conditions=react-server scripts/verify-robo-e2e.ts",
     "replay": "npx tsx --conditions=react-server scripts/replay-chat-log.ts",
@@ -20,7 +21,7 @@
     "deps:sync": "node scripts/ensure-deps.mjs",
     "bump": "python3 scripts/bump_version.py",
     "bump:hook": "python3 scripts/bump_version.py --install-hook",
-    "check": "npm run deps:check && npm run typecheck && npm run verify && npm run replay -- --self-test"
+    "check": "npm run deps:check && npm run typecheck && npm run verify && npm run replay -- --self-test && npm run db:snapshot -- --self-test"
   },
   "dependencies": {
     "@ai-sdk/google": "^4.0.114",

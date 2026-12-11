@@ -51,6 +51,7 @@ async function main() {
     'pre-commit',
     'verify-robo-e2e.ts',
     'replay-chat-log.ts',
+    'db-snapshot.ts',
   ]) {
     assert(
       dirStruct.includes(requiredToken),

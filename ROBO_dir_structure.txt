@@ -1,15 +1,15 @@
-# Canvas AI Assistant (Robo_Panda) — Project Directory & Logs Structure (v1.0.3)
+# Canvas AI Assistant (Robo_Panda) — Project Directory & Logs Structure (v1.0.4)
 
 /Users/jose/Documents/Git/canvas-ai-assistant/
-├── VERSION.txt                      # Canonical release version ("1.0.3") synced with package.json & public/VERSION.txt
+├── VERSION.txt                      # Canonical release version ("1.0.4") synced with package.json & public/VERSION.txt
 ├── ROBO_dir_structure.txt           # Permanent root directory & multi-service logs map (verified by npm run verify)
-├── CHANGELOG.md                     # Release history and architectural changelog (v0.1.0 through v1.0.3)
+├── CHANGELOG.md                     # Release history and architectural changelog (v0.1.0 through v1.0.4)
 ├── CLAUDE.md                        # AI engineering invariants + incremental SEARCH/REPLACE & minimal-context contract
 ├── AGENTS.md                        # Next.js 16 managed agent rules + cross-agent incremental SEARCH/REPLACE contract
 ├── README.md                        # Setup guide, Cloud Gemini failover stack, Prisma Studio workflow, and npm scripts
 │
 ├── package.json                     # Scripts (`dev`, `build`, `start`, `lint`, `typecheck`, `studio`, `db:*`, `doctor`, `deps:check`, `deps:sync`, `verify`, `replay`, `bump`, `bump:hook`, `check`)
-├── package-lock.json                # Locked dependency tree (synced to version "1.0.3")
+├── package-lock.json                # Locked dependency tree (synced to version "1.0.4")
 ├── prisma.config.ts                 # Canonical Prisma v7 CLI config (loads .env.local + .env, schema: prisma/schema.prisma)
 ├── next.config.ts                   # Standalone Next.js 16 config + NEXT_PUBLIC_APP_VERSION injection
 ├── tsconfig.json                    # Strict TypeScript config (`@/*` -> `./src/*`)
@@ -41,7 +41,8 @@
 │   │   ├── .gitkeep
 │   │   ├── prisma_studio_latest.log         # Live stdout/stderr from `npx prisma studio` (:5555 via robo_preflight)
 │   │   ├── prisma_queries_latest.jsonl      # Structured Prisma Client `$on('query'|'warn'|'error')` SQL & latency log
-│   │   └── runs/{prisma_studio_<ts>.log, prisma_queries_<YYYYMMDD>.jsonl, prisma_db_push_<ts>.log, prisma_seed_<ts>.log}
+│   │   ├── db_snapshot_latest.{json,md}     # Full 5-model Prisma DB snapshot (mirrors Prisma Studio rows; creds redacted)
+│   │   └── runs/{prisma_studio_<ts>.log, prisma_queries_<YYYYMMDD>.jsonl, prisma_db_push_<ts>.log, prisma_seed_<ts>.log, db_snapshot_<ts>.{json,md}}
 │   ├── chat/                        # [3. Cloud AI Gemini Failover & Tool-Call Transcripts]
 │   │   ├── .gitkeep
 │   │   ├── chat_latest.json                 # Latest `/api/chat` run (selected Gemini model, failover hops, tool calls, latency)
@@ -49,11 +50,12 @@
 │   └── pendo/                       # [4. Pendo-Spec Telemetry & Dirty-Data Governance Logs]
 │       ├── .gitkeep
 │       ├── pendo_events_latest.jsonl        # Stream of `initialize`, `guide_event`, and `track` hygiene audit results
-│       └── runs/pendo_events_<YYYYMMDD>.jsonl
+│       ├── pendo_snapshot_latest.{json,md}  # Pendo accounts/visitors/guides/tracks & dirty-data snapshot (via db:snapshot)
+│       └── runs/{pendo_events_<YYYYMMDD>.jsonl, pendo_snapshot_<ts>.{json,md}}
 │
 ├── src/
 │   ├── app/
-│   │   ├── layout.tsx               # Root layout, header with `v1.0.3` badge, `<UpdateBanner />`, `<ThemeToggle />`, footer
+│   │   ├── layout.tsx               # Root layout, header with `v1.0.4` badge, `<UpdateBanner />`, `<ThemeToggle />`, footer
 │   │   ├── page.tsx                 # Main Canvas LMS assistant chat UI + `<PendoReleaseBar />` + QR & escalation cards
 │   │   ├── globals.css              # Tailwind v4 theme variables & dark-mode variant
 │   │   ├── favicon.ico              # Application favicon
@@ -94,7 +96,8 @@
 │   ├── verify-robo-e2e.ts           # Deterministic offline E2E test suite (`npm run verify`)
 │   ├── replay-chat-log.ts           # Sub-second offline replay of `logs/chat/chat_latest.json` (`npm run replay`)
 │   ├── clean-legacy.mjs             # Removes legacy `canvas_agent/`, `prisma7.config.ts`, & `src/app/components/` (`npm run clean:legacy`)
-│   └── seed-pendo.ts                # Idempotent 90-visitor, V1/V2 experiment, & dirty-data Neon seeder (`npm run db:seed`)
+│   ├── seed-pendo.ts                # Idempotent 90-visitor, V1/V2 experiment, & dirty-data Neon seeder (`npm run db:seed`)
+│   └── db-snapshot.ts               # Prints & archives Prisma/Pendo DB snapshots into `logs/prisma/` & `logs/pendo/` (`npm run db:snapshot`)
 │
 ├── docs/
 │   ├── detailed_walkthrough_of_the_4_phases.md
@@ -109,7 +112,7 @@
 │       └── test-qr.png              # Relocated QR fixture verified offline by `npm run verify`
 │
 └── public/
-    ├── VERSION.txt                  # Public runtime version file polled by `<UpdateBanner />` ("1.0.3")
+    ├── VERSION.txt                  # Public runtime version file polled by `<UpdateBanner />` ("1.0.4")
     ├── file.svg
     ├── globe.svg
     ├── next.svg

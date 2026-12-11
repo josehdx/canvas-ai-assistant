@@ -1,5 +1,9 @@
 # Canvas AI Assistant (Robo_Panda) — Changelog
 
+## [1.0.4] — 2026-12-11
+### Changed
+- Automated pre-commit version bump covering `README.md`, `scripts/db-snapshot.ts`, `scripts/robo_preflight`, `scripts/verify-robo-e2e.ts`.
+
 ## [1.0.3] — 2026-12-11
 ### Changed
 - Automated pre-commit version bump covering `scripts/doctor.mjs`, `scripts/ensure-deps.mjs`, `scripts/verify-robo-e2e.ts`.

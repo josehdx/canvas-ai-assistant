@@ -8,9 +8,9 @@ A Cloud-AI **Instructure Canvas LMS** documentation assistant and **Pendo-Spec**
 - **Pendo-Spec In-App Guidance & Governance (`/analytics`, `/api/pendo`):** Live Instructure Release Notes role banner (`<PendoReleaseBar />`), V1 modal vs. V2 prompt-chip experiment analytics, automated dirty-data schema auditing, and CSV exports.
 - **Separated Multi-Service Logs (`logs/`):**
   - `logs/nodejs/` — `next_server_latest.log` + `api_events_latest.jsonl`
-  - `logs/prisma/` — `prisma_studio_latest.log` + `prisma_queries_latest.jsonl` + CLI migration/seed logs
+  - `logs/prisma/` — `prisma_studio_latest.log` + `prisma_queries_latest.jsonl` + `db_snapshot_latest.{json,md}` + CLI migration/seed logs
   - `logs/chat/` — `chat_latest.json` + timestamped Gemini failover & tool-call transcripts (keys redacted)
-  - `logs/pendo/` — `pendo_events_latest.jsonl` + daily governance streams
+  - `logs/pendo/` — `pendo_events_latest.jsonl` + `pendo_snapshot_latest.{json,md}` + daily governance streams
 
 ## Quick Start
 
@@ -44,3 +44,4 @@ A Cloud-AI **Instructure Canvas LMS** documentation assistant and **Pendo-Spec**
 - `npm run replay` — Offline sub-second replay of `logs/chat/chat_latest.json` (or `-- --self-test`)
 - `npm run check` — Full verification gate (`tsc --noEmit` + `npm run verify` + `npm run replay -- --self-test`)
 - `npm run db:push` / `npm run db:seed` — Push `prisma/schema.prisma` and seed 90 Canvas visitors + V1/V2 experiment cohorts
+- `npm run db:snapshot` *(or `~/Documents/robo_preflight db-snapshot`)* — Print all 5 Prisma Studio tables and archive JSON/Markdown snapshots into `logs/prisma/` and `logs/pendo/`
