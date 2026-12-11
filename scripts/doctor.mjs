@@ -102,6 +102,18 @@ async function main() {
     warn('Missing scripts/bump_version.py or .githooks/pre-commit');
   }
 
+  const ensureDepsPath = path.join(root, 'scripts', 'ensure-deps.mjs');
+  if (fs.existsSync(ensureDepsPath)) {
+    try {
+      execFileSync(process.execPath, [ensureDepsPath, '--check'], { cwd: root, stdio: 'pipe' });
+      pass('Required dependencies & Prisma client verified (scripts/ensure-deps.mjs)');
+    } catch {
+      fail('Dependencies or Prisma client missing/out of sync (run: npm run deps:sync)');
+    }
+  } else {
+    warn('Missing scripts/ensure-deps.mjs');
+  }
+
   // 3. Required Root Blueprint & Prisma v7 Files
   for (const reqFile of [
     'ROBO_dir_structure.txt',

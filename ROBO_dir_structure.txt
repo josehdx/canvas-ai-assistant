@@ -1,15 +1,15 @@
-# Canvas AI Assistant (Robo_Panda) — Project Directory & Logs Structure (v1.0.2)
+# Canvas AI Assistant (Robo_Panda) — Project Directory & Logs Structure (v1.0.3)
 
 /Users/jose/Documents/Git/canvas-ai-assistant/
-├── VERSION.txt                      # Canonical release version ("1.0.2") synced with package.json & public/VERSION.txt
+├── VERSION.txt                      # Canonical release version ("1.0.3") synced with package.json & public/VERSION.txt
 ├── ROBO_dir_structure.txt           # Permanent root directory & multi-service logs map (verified by npm run verify)
-├── CHANGELOG.md                     # Release history and architectural changelog (v0.1.0 through v1.0.2)
+├── CHANGELOG.md                     # Release history and architectural changelog (v0.1.0 through v1.0.3)
 ├── CLAUDE.md                        # AI engineering invariants + incremental SEARCH/REPLACE & minimal-context contract
 ├── AGENTS.md                        # Next.js 16 managed agent rules + cross-agent incremental SEARCH/REPLACE contract
 ├── README.md                        # Setup guide, Cloud Gemini failover stack, Prisma Studio workflow, and npm scripts
 │
-├── package.json                     # Scripts (`dev`, `build`, `start`, `lint`, `typecheck`, `studio`, `db:*`, `doctor`, `verify`, `replay`, `bump`, `bump:hook`, `check`)
-├── package-lock.json                # Locked dependency tree (synced to version "1.0.2")
+├── package.json                     # Scripts (`dev`, `build`, `start`, `lint`, `typecheck`, `studio`, `db:*`, `doctor`, `deps:check`, `deps:sync`, `verify`, `replay`, `bump`, `bump:hook`, `check`)
+├── package-lock.json                # Locked dependency tree (synced to version "1.0.3")
 ├── prisma.config.ts                 # Canonical Prisma v7 CLI config (loads .env.local + .env, schema: prisma/schema.prisma)
 ├── next.config.ts                   # Standalone Next.js 16 config + NEXT_PUBLIC_APP_VERSION injection
 ├── tsconfig.json                    # Strict TypeScript config (`@/*` -> `./src/*`)
@@ -53,7 +53,7 @@
 │
 ├── src/
 │   ├── app/
-│   │   ├── layout.tsx               # Root layout, header with `v1.0.2` badge, `<UpdateBanner />`, `<ThemeToggle />`, footer
+│   │   ├── layout.tsx               # Root layout, header with `v1.0.3` badge, `<UpdateBanner />`, `<ThemeToggle />`, footer
 │   │   ├── page.tsx                 # Main Canvas LMS assistant chat UI + `<PendoReleaseBar />` + QR & escalation cards
 │   │   ├── globals.css              # Tailwind v4 theme variables & dark-mode variant
 │   │   ├── favicon.ico              # Application favicon
@@ -89,6 +89,7 @@
 ├── scripts/
 │   ├── robo_preflight               # Reference copy of ~/Documents/robo_preflight dual-service launcher
 │   ├── doctor.mjs                   # Zero-cost prerequisites, Prisma config, `.env`, port, and `logs/*` doctor (`npm run doctor`)
+│   ├── ensure-deps.mjs              # Dependency & Prisma client verifier/auto-installer (`npm run deps:check`, `npm run deps:sync`)
 │   ├── bump_version.py              # Automatic VERSION.txt & public/VERSION.txt bumper (`npm run bump`, `--pre-commit`)
 │   ├── verify-robo-e2e.ts           # Deterministic offline E2E test suite (`npm run verify`)
 │   ├── replay-chat-log.ts           # Sub-second offline replay of `logs/chat/chat_latest.json` (`npm run replay`)
@@ -108,7 +109,7 @@
 │       └── test-qr.png              # Relocated QR fixture verified offline by `npm run verify`
 │
 └── public/
-    ├── VERSION.txt                  # Public runtime version file polled by `<UpdateBanner />` ("1.0.2")
+    ├── VERSION.txt                  # Public runtime version file polled by `<UpdateBanner />` ("1.0.3")
     ├── file.svg
     ├── globe.svg
     ├── next.svg

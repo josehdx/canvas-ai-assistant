@@ -46,6 +46,7 @@ async function main() {
     'logger.ts',
     'pendo-governance.ts',
     'doctor.mjs',
+    'ensure-deps.mjs',
     'bump_version.py',
     'pre-commit',
     'verify-robo-e2e.ts',
